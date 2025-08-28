@@ -41,6 +41,10 @@ USER comfyui
 RUN python -m venv .venv
 ENV PATH="/comfyui/.venv/bin:$PATH"
 
+# Install Pytorch first from the preferred wheel.
+ARG PYTORCH_INSTALL_ARGS
+RUN pip install --no-cache-dir torch torchvision torchaudio $PYTORCH_INSTALL_ARGS
+
 # Install Python dependencies. This step is also performed automatically by the
 # entrypoint script, but doing it at build time reduces startup time on the
 # first run.
@@ -71,9 +75,11 @@ VOLUME [ "/data", "/comfyui/.venv", "/comfyui/custom_nodes", "/comfyui/models", 
 USER root
 
 # Configure entrypoint
+ARG EXTRA_ARGS
+ENV EXTRA_ARGS="$EXTRA_ARGS"
 RUN chmod +x entrypoint.sh
 ENTRYPOINT [ "./entrypoint.sh" ]
-CMD [ "python", "./main.py" ]
+CMD [ "python", "./main.py", "--listen", "0.0.0.0" ]
 
 # Install additional system dependencies
 ARG APT_EXTRA_PACKAGES
