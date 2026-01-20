@@ -18,58 +18,45 @@ else
     echo "[entrypoint] Missing UID or GID environment variables; keeping default values."
 fi
 
-
+# Changing a user's UID and GID revokes that user's access to files owned by the
+# original UID/GID. To preserve access to runtime data, the ownership of those
+# directories must be updated recursively so that their numeric owner matches
+# the user's new UID and GID.
 echo "[entrypoint] Changing directory ownership..."
 chown -R "$user:$user_group" \
-    /data                    \
     /comfyui                 \
     /home/comfyui
 
-# Add the user to the groups owning /dev/nvidia* devices to ensure CUDA access.
-# Typically, these devices belong to a single "video" group, but to be safe, we
-# add the user to each device's group individually.
+# To use CUDA and other NVIDIA features, regular users must belong to the group
+# that owns the /dev/nvidia* device files -- typically the video group.
+#
+# Known issue: Because these device files are mounted from the host system,
+# there's no guarantee that the device's group ID will match the intended group
+# inside the container. For example, the video group might be mapped to GID 27
+# on the host, which corresponds to the sudo group in the python:3.12 image.
+# This shouldn't cause major problems, and given the lack of a universal
+# standard for system GIDs, there isn't much we can realistically change to
+# address this issue.
 echo "[entrypoint] Adding user to GPU device groups..."
 for dev in /dev/nvidia*; do
-    # Known issue: There is no universal standard for group IDs across Linux
-    # systems, so this may add the user to unexpected groups. For example, the
-    # 'video' group on some systems uses GID 27, which corresponds to 'sudo' in
-    # the python:3.12 image. This should not cause serious problems.
     group=$(ls -ld "$dev" | awk '{print $4}')
     usermod -aG "$group" "$user"
 done
 
-
-# Install packages listed in ./requirements.txt, requirement files under
-# ./custom_nodes, and any specified in PIP_EXTRA_PACKAGES. Also store a hash of
-# all dependencies to detect when new or updated packages need to be installed.
-packages_hash_file="/home/comfyui/pkghash"
-
-packages_comfyui=$(cat requirements.txt)
-packages_custom=$(find custom_nodes -name requirements.txt -exec cat {} \;)
-packages_extras=$(echo "$PIP_EXTRA_PACKAGES" | tr ' ' '\n')
-
-current_hash=$(
-    {
-        echo "$packages_comfyui"
-        echo "$packages_custom"
-        echo "$packages_extras"
-    } | sort | sha256sum | awk '{print $1}'
-)
-
-if [ ! -f "$packages_hash_file" ] || [ "$current_hash" != "$(cat $packages_hash_file)" ]; then
-    echo "[entrypoint] Installing new python dependencies, this might take a while..."
-    reqs="-r requirements.txt"
-    for req in custom_nodes/*/requirements.txt; do
-        [ -f "$req" ] && reqs="$reqs -r $req"
-    done
-
-    su -c "pip install -q --disable-pip-version-check --no-cache-dir $reqs $PIP_EXTRA_PACKAGES" comfyui
-    echo "$current_hash" > "$packages_hash_file"
-else
-    echo "[entrypoint] Requirements unchanged, skipping install"
-fi
-
+# Install or update the Python dependencies defined by ComfyUI (or any installed
+# custom node) and also install any user-defined dependencies specified in
+# PIP_EXTRA_PACKAGES.
+echo "[entrypoint] Updating Python dependencies..."
+su -c "
+   pip install                      \\
+        --no-cache-dir              \\
+        --disable-pip-version-check \\
+        -r requirements.txt         \\
+        $(find custom_nodes -mindepth 2 -maxdepth 2 -type f -name requirements.txt -printf "-r '%p' ") \\
+        $PIP_EXTRA_PACKAGES
+" comfyui \
+    || echo "[entrypoint] Failed to install dependencies, starting anyway" >&2
 
 # Run command as comfyui
 echo "[entrypoint] Running command"
-exec su -c "$* $EXTRA_ARGS" comfyui
+exec su -c "$*" comfyui
